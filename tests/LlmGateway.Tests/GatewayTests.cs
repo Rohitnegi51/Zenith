@@ -140,4 +140,27 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal(20 - ok, responses.Count(r => r.StatusCode == HttpStatusCode.TooManyRequests));
         Assert.Equal(ok, await f.FakeCallsAsync(fake));
     }
+
+    [Fact]
+    public async Task Lesson07_BrokenPlan_FallsBack_ThenBreakerSkipsIt()
+    {
+        var main = Unique("main");
+        var backup = Unique("backup");
+        await f.ControlFakeAsync(main, mode: "500");
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(main), await f.CreatePlanAsync(backup));
+        var (_, app) = await f.CreateTenantAsync();
+
+        // One after another, different text and temperature 1: no cache, no coalescing.
+        for (var i = 0; i < 5; i++)
+        {
+            var response = await ChatAsync(app, route, $"request {i}", temperature: 1);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(backup, response.Headers.GetValues("X-Gateway-Plan").Single());
+        }
+
+        // 3 requests x 3 attempts (1 + 2 retries) hit main, then the breaker opened and main was skipped.
+        Assert.Equal(9, await f.FakeCallsAsync(main));
+        Assert.Equal(5, await f.FakeCallsAsync(backup));
+    }
 }
