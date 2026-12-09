@@ -143,6 +143,7 @@ public sealed class ChatGateway
         decimal actualBudget = 0;
         try
         {
+            var spilledOver = false;   // true once an earlier plan in the route was skipped for being full
             var anyPlanCalled = false; // tells "all plans full" (429) apart from "all plans failed" (502)
             string? lastError = null;
             var attemptNo = 0; // counts across all plans, so a second plan continues at 4, 5...
@@ -152,6 +153,7 @@ public sealed class ChatGateway
                 // Step 5: pick a plan that has room in its token bucket; no room = skip it, no call, no row.
                 if (!_limiters.TryAcquire(plan, worstTokens))
                 {
+                    spilledOver = true; // full: spillover to the next plan
                     continue;
                 }
 
@@ -171,6 +173,7 @@ public sealed class ChatGateway
                     row.AttemptNo = ++attemptNo;
                     row.LatencyMs = attempt.LatencyMs;
                     row.Error = attempt.Error;
+                    row.SpilledOver = spilledOver; // answered by a lower plan because a higher one was full
                     planRows.Add(row);
                 }
                 calls.AddRange(planRows);
