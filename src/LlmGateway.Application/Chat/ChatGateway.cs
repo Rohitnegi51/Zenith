@@ -81,8 +81,18 @@ public sealed class ChatGateway
             return result;
         }
 
-        // Follower: no provider call of its own; `with` copies the shared result, it doesn't change it.
+        // Follower: no provider call of its own. Log what we got and what it saved, with our own DbContext.
         var outcome = result.StatusCode == 200 ? CallOutcome.Coalesced : result.Outcome;
+        var followerCall = NewCall(requestId, tenant, request.Model, outcome, result.StatusCode);
+        if (result.StatusCode == 200)
+        {
+            followerCall.InputTokens = result.InputTokens;
+            followerCall.OutputTokens = result.OutputTokens;
+            followerCall.SavedCost = result.MarginalCost; // the leader paid; we didn't pay again
+        }
+        await SaveCallsAsync(new List<LlmCall> { followerCall });
+
+        // `with` copies the shared result; it doesn't change the one other followers hold.
         return result with { Outcome = outcome, MarginalCost = 0m };
     }
 
