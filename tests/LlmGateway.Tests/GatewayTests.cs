@@ -79,4 +79,23 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal("Ok", otherTenant.Headers.GetValues("X-Gateway-Outcome").Single()); // B never gets A's answer
         Assert.Equal(2, await f.FakeCallsAsync(fake));
     }
+
+    [Fact]
+    public async Task Lesson04_HundredIdenticalParallelRequests_OneProviderCall()
+    {
+        var fake = Unique("main");
+        await f.ControlFakeAsync(fake, delayMs: 500); // the LLM "thinks" for half a second
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake));
+        var (_, app) = await f.CreateTenantAsync();
+
+        // Start 100 requests without waiting for each, then wait for all of them.
+        var responses = await Task.WhenAll(Enumerable.Range(0, 100).Select(_ => ChatAsync(app, route, "identical question")));
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        Assert.Equal(1, await f.FakeCallsAsync(fake));
+        var outcomes = responses.Select(r => r.Headers.GetValues("X-Gateway-Outcome").Single()).ToList();
+        Assert.Equal(1, outcomes.Count(o => o == "Ok"));
+        Assert.Equal(99, outcomes.Count(o => o is "Coalesced" or "CacheHit")); // late arrivals hit the cache instead
+    }
 }
