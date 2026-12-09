@@ -25,6 +25,17 @@ public static class CostCalculator
     // Marginal cost of a pay-per-token call; prices are per 1M tokens.
     public static decimal PerToken(int inputTokens, int outputTokens, ProviderPlan plan)
         => (inputTokens * plan.InputPricePer1M + outputTokens * plan.OutputPricePer1M) / 1_000_000m;
+
+    // The extra money this one call caused: 0 inside a prepaid plan, because the monthly fee is paid anyway.
+    // On a monthly allowance the plan's prices are the overage prices; an unknown billing type throws instead of costing 0.
+    public static decimal Marginal(ProviderPlan plan, bool overage, int inputTokens, int outputTokens)
+        => plan.BillingType switch
+        {
+            BillingType.PerToken => PerToken(inputTokens, outputTokens, plan),
+            BillingType.MonthlyAllowance => overage ? PerToken(inputTokens, outputTokens, plan) : 0m,
+            BillingType.ReservedCapacity => 0m,
+            _ => throw new ArgumentOutOfRangeException(nameof(plan))
+        };
 }
 
 public static class CacheKeyBuilder
