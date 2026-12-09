@@ -12,6 +12,7 @@ namespace LlmGateway.Application.Chat;
 public sealed class ChatGateway
 {
     private readonly IGatewayDbContext _db;
+    private readonly IBudgetStore _budgets;
     private readonly IResponseCache _cache;
     private readonly IProviderClient _provider;
     private readonly RequestCoalescer _coalescer;
@@ -21,6 +22,7 @@ public sealed class ChatGateway
 
     public ChatGateway(
         IGatewayDbContext db,
+        IBudgetStore budgets,
         IResponseCache cache,
         IProviderClient provider,
         RequestCoalescer coalescer,
@@ -29,6 +31,7 @@ public sealed class ChatGateway
         ILogger<ChatGateway> logger)
     {
         _db = db;
+        _budgets = budgets;
         _cache = cache;
         _provider = provider;
         _coalescer = coalescer;
@@ -104,83 +107,119 @@ public sealed class ChatGateway
         return await ProcessAsync(tenant, request, route, requestId, cacheKey, timeout.Token);
     }
 
-    // Steps 5 (pick plan), 6 (provider call), 8 (ledger) and 9 (cache store); a null cacheKey means don't save.
+    // Steps 4 (budget) to 9 (cache store); a null cacheKey means don't save the answer.
     private async Task<GatewayResult> ProcessAsync(
         Tenant tenant, ChatRequest request, IReadOnlyList<ProviderPlan> route, Guid requestId, string? cacheKey, CancellationToken ct)
     {
         var calls = new List<LlmCall>();
+
+        // Worst case = estimated input + the longest answer the app allows.
         var estimatedInput = TokenEstimator.Estimate(request);
-        string? lastError = null;
-        var attemptNo = 0; // counts across all plans, so a second plan continues at 4, 5...
+        var maxOutput = request.MaxTokens!.Value;
+        long worstTokens = estimatedInput + maxOutput;
 
-        foreach (var plan in route)
+        // UTC date, so every request agrees on "today" whatever the server's time zone.
+        var today = DateOnly.FromDateTime(Now.UtcDateTime);
+        var periodStart = BudgetPeriods.Start(tenant.BudgetPeriod, today);
+
+        // Step 4: customer budget (reserve); in ₹ we don't know which plan will answer, so assume the most expensive.
+        var worstBudget = tenant.BudgetUnit == BudgetUnit.Tokens
+            ? worstTokens
+            : route.Max(plan => CostCalculator.PerToken(estimatedInput, maxOutput, plan));
+
+        if (!await _budgets.TryReserveAsync(tenant.Id, periodStart, worstBudget, tenant.BudgetLimit, ct))
         {
-            // Step 6: provider call (retry and backoff happen inside)
-            var result = await _provider.CallAsync(plan, request.ForModel(plan.Model), ct);
-
-            // Step 8: one ledger row per attempt; every attempt may have been billed.
-            var planRows = new List<LlmCall>();
-            for (var i = 0; i < result.Attempts.Count; i++)
-            {
-                var attempt = result.Attempts[i];
-                var isLast = i == result.Attempts.Count - 1;
-                var outcome = !isLast ? CallOutcome.Retry : result.Success ? CallOutcome.Ok : CallOutcome.Failed;
-                var row = NewCall(requestId, tenant, request.Model, outcome, attempt.HttpStatus);
-                row.ProviderPlanId = plan.Id;
-                row.AttemptNo = ++attemptNo;
-                row.LatencyMs = attempt.LatencyMs;
-                row.Error = attempt.Error;
-                planRows.Add(row);
-            }
-            calls.AddRange(planRows);
-
-            if (result.Success)
-            {
-                // Ollama reports 0 input tokens when it reused its own prompt cache.
-                var input = result.InputTokens > 0 ? result.InputTokens : estimatedInput;
-                var output = result.OutputTokens;
-                var cost = CostCalculator.PerToken(input, output, plan);
-
-                // Only the successful (last) attempt has token counts and a cost.
-                var final = planRows[^1];
-                final.InputTokens = input;
-                final.OutputTokens = output;
-                final.MarginalCost = cost;
-                await SaveCallsAsync(calls);
-
-                // Step 9: save the answer as it came; None because it's already paid for, even if the app hung up.
-                if (cacheKey is not null)
-                {
-                    await _cache.SetAsync(new CacheEntry
-                    {
-                        Key = cacheKey,
-                        TenantId = tenant.Id,
-                        ResponseJson = result.ResponseJson!,
-                        InputTokens = input,
-                        OutputTokens = output,
-                        OriginalCost = cost,
-                        CreatedAt = Now,
-                        ExpiresAt = Now.AddMinutes(_options.CacheTtlMinutes)
-                    }, CancellationToken.None);
-                }
-
-                return GatewayResult.Success(result.ResponseJson!, CallOutcome.Ok, plan.Name, input, output, cost);
-            }
-
-            lastError = result.Error;
-
-            if (result.IsCallerError)
-            {
-                // Every plan would reject a bad request the same way, so don't fall back.
-                await SaveCallsAsync(calls);
-                return new GatewayResult(result.FinalStatus, result.ResponseJson ?? GatewayResult.ErrorJson(result.Error ?? "Bad request", "provider_error"), CallOutcome.Failed);
-            }
-
-            _logger.LogWarning("Plan {Plan} failed for request {RequestId}: {Error}. Trying the next plan.", plan.Name, requestId, result.Error);
+            // Nothing reserved, so nothing to settle, and no provider call.
+            calls.Add(NewCall(requestId, tenant, request.Model, CallOutcome.BudgetBlocked, 402));
+            await SaveCallsAsync(calls);
+            return GatewayResult.Error(402, "Budget exceeded for this period.", "budget_exceeded", CallOutcome.BudgetBlocked);
         }
 
-        await SaveCallsAsync(calls);
-        return GatewayResult.Error(502, $"Every plan in this route failed. Last error: {lastError}", "all_plans_failed", CallOutcome.Failed);
+        var succeeded = false;
+        decimal actualBudget = 0;
+        try
+        {
+            string? lastError = null;
+            var attemptNo = 0; // counts across all plans, so a second plan continues at 4, 5...
+
+            foreach (var plan in route)
+            {
+                // Step 6: provider call (retry and backoff happen inside)
+                var result = await _provider.CallAsync(plan, request.ForModel(plan.Model), ct);
+
+                // Step 8: one ledger row per attempt; every attempt may have been billed.
+                var planRows = new List<LlmCall>();
+                for (var i = 0; i < result.Attempts.Count; i++)
+                {
+                    var attempt = result.Attempts[i];
+                    var isLast = i == result.Attempts.Count - 1;
+                    var outcome = !isLast ? CallOutcome.Retry : result.Success ? CallOutcome.Ok : CallOutcome.Failed;
+                    var row = NewCall(requestId, tenant, request.Model, outcome, attempt.HttpStatus);
+                    row.ProviderPlanId = plan.Id;
+                    row.AttemptNo = ++attemptNo;
+                    row.LatencyMs = attempt.LatencyMs;
+                    row.Error = attempt.Error;
+                    planRows.Add(row);
+                }
+                calls.AddRange(planRows);
+
+                if (result.Success)
+                {
+                    // Ollama reports 0 input tokens when it reused its own prompt cache.
+                    var input = result.InputTokens > 0 ? result.InputTokens : estimatedInput;
+                    var output = result.OutputTokens;
+                    var cost = CostCalculator.PerToken(input, output, plan);
+
+                    // Step 7: the real amount to settle; the finally block below writes it.
+                    actualBudget = tenant.BudgetUnit == BudgetUnit.Tokens ? input + output : cost;
+                    succeeded = true;
+
+                    // Only the successful (last) attempt has token counts and a cost.
+                    var final = planRows[^1];
+                    final.InputTokens = input;
+                    final.OutputTokens = output;
+                    final.MarginalCost = cost;
+                    await SaveCallsAsync(calls);
+
+                    // Step 9: save the answer as it came; None because it's already paid for, even if the app hung up.
+                    if (cacheKey is not null)
+                    {
+                        await _cache.SetAsync(new CacheEntry
+                        {
+                            Key = cacheKey,
+                            TenantId = tenant.Id,
+                            ResponseJson = result.ResponseJson!,
+                            InputTokens = input,
+                            OutputTokens = output,
+                            OriginalCost = cost,
+                            CreatedAt = Now,
+                            ExpiresAt = Now.AddMinutes(_options.CacheTtlMinutes)
+                        }, CancellationToken.None);
+                    }
+
+                    return GatewayResult.Success(result.ResponseJson!, CallOutcome.Ok, plan.Name, input, output, cost);
+                }
+
+                lastError = result.Error;
+
+                if (result.IsCallerError)
+                {
+                    // Every plan would reject a bad request the same way, so don't fall back.
+                    await SaveCallsAsync(calls);
+                    return new GatewayResult(result.FinalStatus, result.ResponseJson ?? GatewayResult.ErrorJson(result.Error ?? "Bad request", "provider_error"), CallOutcome.Failed);
+                }
+
+                _logger.LogWarning("Plan {Plan} failed for request {RequestId}: {Error}. Trying the next plan.", plan.Name, requestId, result.Error);
+            }
+
+            await SaveCallsAsync(calls);
+            return GatewayResult.Error(502, $"Every plan in this route failed. Last error: {lastError}", "all_plans_failed", CallOutcome.Failed);
+        }
+        finally
+        {
+            // Step 7: settle the real amount, or release (0) if nothing was served; None so it runs even if the app hung up.
+            await _budgets.SettleAsync(tenant.Id, periodStart, worstBudget, succeeded ? actualBudget : 0, CancellationToken.None);
+        }
     }
 
     private async Task<IReadOnlyList<ProviderPlan>> LoadRouteAsync(string routeName, CancellationToken ct)
