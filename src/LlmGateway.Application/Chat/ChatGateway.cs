@@ -1,5 +1,6 @@
 using LlmGateway.Application.Abstractions;
 using LlmGateway.Application.Coalescing;
+using LlmGateway.Application.Routing;
 using LlmGateway.Domain.Entities;
 using LlmGateway.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -16,6 +17,7 @@ public sealed class ChatGateway
     private readonly IResponseCache _cache;
     private readonly IProviderClient _provider;
     private readonly RequestCoalescer _coalescer;
+    private readonly PlanRateLimiters _limiters;
     private readonly GatewayOptions _options;
     private readonly TimeProvider _clock;
     private readonly ILogger<ChatGateway> _logger;
@@ -26,6 +28,7 @@ public sealed class ChatGateway
         IResponseCache cache,
         IProviderClient provider,
         RequestCoalescer coalescer,
+        PlanRateLimiters limiters,
         IOptions<GatewayOptions> options,
         TimeProvider clock,
         ILogger<ChatGateway> logger)
@@ -35,6 +38,7 @@ public sealed class ChatGateway
         _cache = cache;
         _provider = provider;
         _coalescer = coalescer;
+        _limiters = limiters;
         _options = options.Value;
         _clock = clock;
         _logger = logger;
@@ -139,12 +143,20 @@ public sealed class ChatGateway
         decimal actualBudget = 0;
         try
         {
+            var anyPlanCalled = false; // tells "all plans full" (429) apart from "all plans failed" (502)
             string? lastError = null;
             var attemptNo = 0; // counts across all plans, so a second plan continues at 4, 5...
 
             foreach (var plan in route)
             {
+                // Step 5: pick a plan that has room in its token bucket; no room = skip it, no call, no row.
+                if (!_limiters.TryAcquire(plan, worstTokens))
+                {
+                    continue;
+                }
+
                 // Step 6: provider call (retry and backoff happen inside)
+                anyPlanCalled = true;
                 var result = await _provider.CallAsync(plan, request.ForModel(plan.Model), ct);
 
                 // Step 8: one ledger row per attempt; every attempt may have been billed.
@@ -210,6 +222,14 @@ public sealed class ChatGateway
                 }
 
                 _logger.LogWarning("Plan {Plan} failed for request {RequestId}: {Error}. Trying the next plan.", plan.Name, requestId, result.Error);
+            }
+
+            if (!anyPlanCalled)
+            {
+                // The providers are healthy, there's just no room this second; new tickets arrive in 1 s.
+                calls.Add(NewCall(requestId, tenant, request.Model, CallOutcome.CapacityFull, 429));
+                await SaveCallsAsync(calls);
+                return GatewayResult.Error(429, "Every plan in this route is full or unavailable. Try again shortly.", "capacity_full", CallOutcome.CapacityFull, retryAfterSeconds: 1);
             }
 
             await SaveCallsAsync(calls);
