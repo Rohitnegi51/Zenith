@@ -18,6 +18,7 @@ public sealed class ChatGateway
     private readonly IProviderClient _provider;
     private readonly RequestCoalescer _coalescer;
     private readonly PlanRateLimiters _limiters;
+    private readonly PlanCircuitBreakers _breakers;
     private readonly GatewayOptions _options;
     private readonly TimeProvider _clock;
     private readonly ILogger<ChatGateway> _logger;
@@ -29,6 +30,7 @@ public sealed class ChatGateway
         IProviderClient provider,
         RequestCoalescer coalescer,
         PlanRateLimiters limiters,
+        PlanCircuitBreakers breakers,
         IOptions<GatewayOptions> options,
         TimeProvider clock,
         ILogger<ChatGateway> logger)
@@ -39,6 +41,7 @@ public sealed class ChatGateway
         _provider = provider;
         _coalescer = coalescer;
         _limiters = limiters;
+        _breakers = breakers;
         _options = options.Value;
         _clock = clock;
         _logger = logger;
@@ -180,6 +183,8 @@ public sealed class ChatGateway
 
                 if (result.Success)
                 {
+                    _breakers.RecordSuccess(plan.Id);
+
                     // Ollama reports 0 input tokens when it reused its own prompt cache.
                     var input = result.InputTokens > 0 ? result.InputTokens : estimatedInput;
                     var output = result.OutputTokens;
@@ -224,6 +229,8 @@ public sealed class ChatGateway
                     return new GatewayResult(result.FinalStatus, result.ResponseJson ?? GatewayResult.ErrorJson(result.Error ?? "Bad request", "provider_error"), CallOutcome.Failed);
                 }
 
+                // After the caller-error return, so a bad request never counts against a healthy plan.
+                _breakers.RecordFailure(plan.Id);
                 _logger.LogWarning("Plan {Plan} failed for request {RequestId}: {Error}. Trying the next plan.", plan.Name, requestId, result.Error);
             }
 
