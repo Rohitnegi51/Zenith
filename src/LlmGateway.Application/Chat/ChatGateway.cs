@@ -70,6 +70,14 @@ public sealed class ChatGateway
         return await ProcessAsync(tenant, request, route, requestId, cacheKey, ct);
     }
 
+    // The leader's work when coalescing: others wait on it, so it ignores the leader's hang-up and has its own time limit.
+    private async Task<GatewayResult> ProcessSharedAsync(
+        Tenant tenant, ChatRequest request, IReadOnlyList<ProviderPlan> route, Guid requestId, string cacheKey)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(_options.SharedCallTimeoutSeconds));
+        return await ProcessAsync(tenant, request, route, requestId, cacheKey, timeout.Token);
+    }
+
     // Steps 5 (pick plan), 6 (provider call), 8 (ledger) and 9 (cache store); a null cacheKey means don't save.
     private async Task<GatewayResult> ProcessAsync(
         Tenant tenant, ChatRequest request, IReadOnlyList<ProviderPlan> route, Guid requestId, string? cacheKey, CancellationToken ct)
