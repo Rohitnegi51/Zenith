@@ -44,4 +44,19 @@ public sealed class GatewayTests(GatewayFixture f)
         var outcomes = (await f.LedgerAsync(tenantId)).Select(c => c.Outcome).ToArray();
         Assert.Equal([CallOutcome.Retry, CallOutcome.Retry, CallOutcome.Ok], outcomes);
     }
+
+    [Fact]
+    public async Task Lesson02_SpendCap429_IsNotRetried()
+    {
+        var fake = Unique("main");
+        await f.ControlFakeAsync(fake, mode: "429-spend-cap"); // 429 with no retry-after
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake));
+        var (_, app) = await f.CreateTenantAsync();
+
+        var response = await ChatAsync(app, route, "hello");
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Equal(1, await f.FakeCallsAsync(fake)); // one attempt, no retries
+    }
 }
