@@ -238,6 +238,7 @@ public sealed class ChatGateway
 
                 // After the caller-error return, so a bad request never counts against a healthy plan.
                 _breakers.RecordFailure(plan.Id);
+                spilledOver = true; // fallback: the next plan's rows show it answered for a failed one
                 _logger.LogWarning("Plan {Plan} failed for request {RequestId}: {Error}. Trying the next plan.", plan.Name, requestId, result.Error);
             }
 
