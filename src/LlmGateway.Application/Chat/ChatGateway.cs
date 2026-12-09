@@ -14,6 +14,7 @@ public sealed class ChatGateway
 {
     private readonly IGatewayDbContext _db;
     private readonly IBudgetStore _budgets;
+    private readonly IPlanUsageStore _planUsage;
     private readonly IResponseCache _cache;
     private readonly IProviderClient _provider;
     private readonly RequestCoalescer _coalescer;
@@ -26,6 +27,7 @@ public sealed class ChatGateway
     public ChatGateway(
         IGatewayDbContext db,
         IBudgetStore budgets,
+        IPlanUsageStore planUsage,
         IResponseCache cache,
         IProviderClient provider,
         RequestCoalescer coalescer,
@@ -37,6 +39,7 @@ public sealed class ChatGateway
     {
         _db = db;
         _budgets = budgets;
+        _planUsage = planUsage;
         _cache = cache;
         _provider = provider;
         _coalescer = coalescer;
@@ -128,6 +131,7 @@ public sealed class ChatGateway
         // UTC date, so every request agrees on "today" whatever the server's time zone.
         var today = DateOnly.FromDateTime(Now.UtcDateTime);
         var periodStart = BudgetPeriods.Start(tenant.BudgetPeriod, today);
+        var month = BudgetPeriods.Start(BudgetPeriod.Month, today); // plan_usage is counted per month
 
         // Step 4: customer budget (reserve); in ₹ we don't know which plan will answer, so assume the most expensive.
         var worstBudget = tenant.BudgetUnit == BudgetUnit.Tokens
@@ -161,7 +165,8 @@ public sealed class ChatGateway
                     continue;
                 }
 
-                if (!_limiters.TryAcquire(plan, worstTokens))
+                var slot = await TryTakeRoomAsync(plan, worstTokens, month, ct);
+                if (slot is null)
                 {
                     spilledOver = true; // full: spillover to the next plan
                     continue;
@@ -197,7 +202,8 @@ public sealed class ChatGateway
                     var output = result.OutputTokens;
                     var cost = CostCalculator.PerToken(input, output, plan);
 
-                    // Step 7: the real amount to settle; the finally block below writes it.
+                    // Step 7: settle the plan's tokens now; the customer's real amount is written by the finally block below.
+                    await _planUsage.SettleAsync(plan.Id, month, slot.ReservedTokens, input + output, CancellationToken.None);
                     actualBudget = tenant.BudgetUnit == BudgetUnit.Tokens ? input + output : cost;
                     succeeded = true;
 
@@ -227,6 +233,8 @@ public sealed class ChatGateway
                     return GatewayResult.Success(result.ResponseJson!, CallOutcome.Ok, plan.Name, input, output, cost);
                 }
 
+                // Failed on this plan: give its room back, before deciding what to do next.
+                await _planUsage.SettleAsync(plan.Id, month, slot.ReservedTokens, 0, CancellationToken.None);
                 lastError = result.Error;
 
                 if (result.IsCallerError)
@@ -260,6 +268,42 @@ public sealed class ChatGateway
         }
     }
 
+    // Does this plan have room for worstTokens right now? Yes: the room is taken and returned as a slot. No: nothing taken, null.
+    private async Task<PlanSlot?> TryTakeRoomAsync(ProviderPlan plan, long worstTokens, DateOnly month, CancellationToken ct)
+    {
+        if (plan.BillingType != BillingType.MonthlyAllowance)
+        {
+            // Pay-per-token and reserved capacity: the only limit is tokens per minute.
+            if (!_limiters.TryAcquire(plan, worstTokens))
+            {
+                return null;
+            }
+            await _planUsage.ReserveAsync(plan.Id, month, worstTokens, ct); // tracked for the report
+            return new PlanSlot(worstTokens, Overage: false);
+        }
+
+        // Monthly allowance: room left this month? (atomic, same idea as the customer budget)
+        var overage = false;
+        if (!await _planUsage.TryReserveAsync(plan.Id, month, worstTokens, plan.MonthlyTokenAllowance ?? 0, ct))
+        {
+            if (!plan.OverageAllowed)
+            {
+                return null;
+            }
+            await _planUsage.ReserveAsync(plan.Id, month, worstTokens, ct);
+            overage = true; // past the allowance: this call is charged the overage price
+        }
+
+        // Allowance first because it can be given back; bucket tickets can't (lesson 06).
+        if (!_limiters.TryAcquire(plan, worstTokens))
+        {
+            await _planUsage.SettleAsync(plan.Id, month, worstTokens, 0, CancellationToken.None); // give it back
+            return null;
+        }
+
+        return new PlanSlot(worstTokens, overage);
+    }
+
     private async Task<IReadOnlyList<ProviderPlan>> LoadRouteAsync(string routeName, CancellationToken ct)
         => await _db.Routes
             .AsNoTracking()
@@ -285,4 +329,7 @@ public sealed class ChatGateway
         HttpStatus = httpStatus == 0 ? null : httpStatus, // 0 = no response at all
         CreatedAt = Now
     };
+
+    // Room taken on one plan: how many tokens were reserved, and whether it is overage.
+    private sealed record PlanSlot(long ReservedTokens, bool Overage);
 }
