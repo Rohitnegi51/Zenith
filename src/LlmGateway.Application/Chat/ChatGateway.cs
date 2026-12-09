@@ -200,7 +200,7 @@ public sealed class ChatGateway
                     // Ollama reports 0 input tokens when it reused its own prompt cache.
                     var input = result.InputTokens > 0 ? result.InputTokens : estimatedInput;
                     var output = result.OutputTokens;
-                    var cost = CostCalculator.PerToken(input, output, plan);
+                    var cost = CostCalculator.Marginal(plan, slot.Overage, input, output); // 0 inside a prepaid plan
 
                     // Step 7: settle the plan's tokens now; the customer's real amount is written by the finally block below.
                     await _planUsage.SettleAsync(plan.Id, month, slot.ReservedTokens, input + output, CancellationToken.None);
@@ -212,6 +212,7 @@ public sealed class ChatGateway
                     final.InputTokens = input;
                     final.OutputTokens = output;
                     final.MarginalCost = cost;
+                    final.Overage = slot.Overage;
                     await SaveCallsAsync(calls);
 
                     // Step 9: save the answer as it came; None because it's already paid for, even if the app hung up.
