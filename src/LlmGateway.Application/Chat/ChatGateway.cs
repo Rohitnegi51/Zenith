@@ -11,6 +11,7 @@ namespace LlmGateway.Application.Chat;
 public sealed class ChatGateway
 {
     private readonly IGatewayDbContext _db;
+    private readonly IResponseCache _cache;
     private readonly IProviderClient _provider;
     private readonly GatewayOptions _options;
     private readonly TimeProvider _clock;
@@ -18,12 +19,14 @@ public sealed class ChatGateway
 
     public ChatGateway(
         IGatewayDbContext db,
+        IResponseCache cache,
         IProviderClient provider,
         IOptions<GatewayOptions> options,
         TimeProvider clock,
         ILogger<ChatGateway> logger)
     {
         _db = db;
+        _cache = cache;
         _provider = provider;
         _options = options.Value;
         _clock = clock;
@@ -43,12 +46,15 @@ public sealed class ChatGateway
             return GatewayResult.Error(404, $"Unknown route '{request.Model}'.", "unknown_route", CallOutcome.Failed);
         }
 
-        return await ProcessAsync(tenant, request, route, requestId, ct);
+        // Temperature above 0: the app wants a fresh answer every time, so nothing is saved.
+        var cacheKey = CacheKeyBuilder.IsCacheable(request) ? CacheKeyBuilder.Build(tenant.Id, request) : null;
+
+        return await ProcessAsync(tenant, request, route, requestId, cacheKey, ct);
     }
 
-    // Steps 5 (pick plan), 6 (provider call) and 8 (ledger).
+    // Steps 5 (pick plan), 6 (provider call), 8 (ledger) and 9 (cache store); a null cacheKey means don't save.
     private async Task<GatewayResult> ProcessAsync(
-        Tenant tenant, ChatRequest request, IReadOnlyList<ProviderPlan> route, Guid requestId, CancellationToken ct)
+        Tenant tenant, ChatRequest request, IReadOnlyList<ProviderPlan> route, Guid requestId, string? cacheKey, CancellationToken ct)
     {
         var calls = new List<LlmCall>();
         var estimatedInput = TokenEstimator.Estimate(request);
@@ -89,6 +95,22 @@ public sealed class ChatGateway
                 final.OutputTokens = output;
                 final.MarginalCost = cost;
                 await SaveCallsAsync(calls);
+
+                // Step 9: save the answer as it came; None because it's already paid for, even if the app hung up.
+                if (cacheKey is not null)
+                {
+                    await _cache.SetAsync(new CacheEntry
+                    {
+                        Key = cacheKey,
+                        TenantId = tenant.Id,
+                        ResponseJson = result.ResponseJson!,
+                        InputTokens = input,
+                        OutputTokens = output,
+                        OriginalCost = cost,
+                        CreatedAt = Now,
+                        ExpiresAt = Now.AddMinutes(_options.CacheTtlMinutes)
+                    }, CancellationToken.None);
+                }
 
                 return GatewayResult.Success(result.ResponseJson!, CallOutcome.Ok, plan.Name, input, output, cost);
             }
