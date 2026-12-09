@@ -46,8 +46,26 @@ public sealed class ChatGateway
             return GatewayResult.Error(404, $"Unknown route '{request.Model}'.", "unknown_route", CallOutcome.Failed);
         }
 
-        // Temperature above 0: the app wants a fresh answer every time, so nothing is saved.
-        var cacheKey = CacheKeyBuilder.IsCacheable(request) ? CacheKeyBuilder.Build(tenant.Id, request) : null;
+        // Temperature above 0: the app wants a fresh answer every time. No cache.
+        if (!CacheKeyBuilder.IsCacheable(request))
+        {
+            return await ProcessAsync(tenant, request, route, requestId, cacheKey: null, ct);
+        }
+
+        var cacheKey = CacheKeyBuilder.Build(tenant.Id, request);
+
+        // Step 2: cache lookup
+        var hit = await _cache.GetAsync(cacheKey, tenant.Id, Now, ct);
+        if (hit is not null)
+        {
+            // No plan and no cost; SavedCost is the money we didn't pay again.
+            var hitCall = NewCall(requestId, tenant, request.Model, CallOutcome.CacheHit, 200);
+            hitCall.InputTokens = hit.InputTokens;
+            hitCall.OutputTokens = hit.OutputTokens;
+            hitCall.SavedCost = hit.OriginalCost;
+            await SaveCallsAsync(new List<LlmCall> { hitCall });
+            return GatewayResult.Success(hit.ResponseJson, CallOutcome.CacheHit, null, hit.InputTokens, hit.OutputTokens, 0m);
+        }
 
         return await ProcessAsync(tenant, request, route, requestId, cacheKey, ct);
     }
