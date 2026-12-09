@@ -18,6 +18,7 @@ public static class DependencyInjection
         // Singletons: in-memory state shared by every request; scoped would give each request an empty one.
         services.AddSingleton<RequestCoalescer>();
         services.AddSingleton<PlanRateLimiters>();
+        services.AddSingleton<PlanCircuitBreakers>();
 
         // Scoped because they use the DbContext, which is scoped too.
         services.AddScoped<ChatGateway>();
