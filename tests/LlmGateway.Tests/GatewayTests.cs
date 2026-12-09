@@ -119,4 +119,25 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal(40, responses.Count(r => r.StatusCode == HttpStatusCode.PaymentRequired));
         Assert.Equal(10, await f.FakeCallsAsync(fake));
     }
+
+    [Fact]
+    public async Task Lesson06_RateLimiter_CapsABurst()
+    {
+        var fake = Unique("main");
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake, tokensPerMinute: 500));
+        var (_, app) = await f.CreateTenantAsync();
+
+        // Each request takes 60 tickets, so a full bucket of 500 fits 8.
+        static string Text(int i) => $"Burst {i:D3}";
+        var allowed = 500 / WorstTokens(Text(0), 50);
+
+        // temperature 1: no cache, no coalescing. 20 different requests at once.
+        var responses = await Task.WhenAll(Enumerable.Range(0, 20).Select(i => ChatAsync(app, route, Text(i), temperature: 1)));
+
+        var ok = responses.Count(r => r.StatusCode == HttpStatusCode.OK);
+        Assert.InRange(ok, allowed, allowed + 1); // +1: the bucket may refill a little during the test
+        Assert.Equal(20 - ok, responses.Count(r => r.StatusCode == HttpStatusCode.TooManyRequests));
+        Assert.Equal(ok, await f.FakeCallsAsync(fake));
+    }
 }
