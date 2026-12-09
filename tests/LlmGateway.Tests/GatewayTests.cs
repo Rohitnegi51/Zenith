@@ -163,4 +163,31 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal(9, await f.FakeCallsAsync(main));
         Assert.Equal(5, await f.FakeCallsAsync(backup));
     }
+
+    [Fact]
+    public async Task Lesson08_ReservedCapacity_SpillsOverToPayPerToken()
+    {
+        var reserved = Unique("reserved");
+        var payg = Unique("payg");
+        var reservedPlan = await f.CreatePlanAsync(reserved, BillingType.ReservedCapacity, 0, 0, tokensPerMinute: 1000, monthlyFee: 500);
+        var paygPlan = await f.CreatePlanAsync(payg);
+        var route = Unique("route");
+        await f.SetRouteAsync(route, reservedPlan, paygPlan);
+        var (tenantId, app) = await f.CreateTenantAsync();
+
+        // 62 tickets per request, so about 16 fit in the reserved plan's 1,000; the rest spill over.
+        static string Text(int i) => $"Spill {i:D3} test";
+        var fits = 1000 / WorstTokens(Text(0), 50);
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 30).Select(i => ChatAsync(app, route, Text(i), temperature: 1)));
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        var onReserved = await f.FakeCallsAsync(reserved);
+        Assert.InRange(onReserved, fits, fits + 1); // +1: the bucket may refill a little during the test
+        Assert.Equal(30 - onReserved, await f.FakeCallsAsync(payg));
+
+        var ledger = await f.LedgerAsync(tenantId);
+        Assert.All(ledger.Where(c => c.ProviderPlanId == paygPlan), c => Assert.True(c.SpilledOver));
+        Assert.All(ledger.Where(c => c.ProviderPlanId == reservedPlan), c => Assert.Equal(0m, c.MarginalCost));
+    }
 }
