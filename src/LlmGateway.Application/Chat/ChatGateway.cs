@@ -153,7 +153,14 @@ public sealed class ChatGateway
 
             foreach (var plan in route)
             {
-                // Step 5: pick a plan that has room in its token bucket; no room = skip it, no call, no row.
+                // Step 5: pick a plan that is healthy and has room; skipped plans get no call and no row.
+                // Breaker first, so a broken plan doesn't use up tickets from its bucket.
+                if (!_breakers.IsAllowed(plan.Id))
+                {
+                    spilledOver = true; // broken: fallback to the next plan
+                    continue;
+                }
+
                 if (!_limiters.TryAcquire(plan, worstTokens))
                 {
                     spilledOver = true; // full: spillover to the next plan
