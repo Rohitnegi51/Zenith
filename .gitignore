@@ -7,7 +7,6 @@
 .env
 
 instruction/
-src/LlmGateway.FakeProvider/
 
 # User-specific files
 *.rsuser
