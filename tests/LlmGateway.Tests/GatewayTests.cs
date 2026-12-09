@@ -98,4 +98,25 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal(1, outcomes.Count(o => o == "Ok"));
         Assert.Equal(99, outcomes.Count(o => o is "Coalesced" or "CacheHit")); // late arrivals hit the cache instead
     }
+
+    [Fact]
+    public async Task Lesson05_BudgetRace_ExactlyTenOfFiftySucceed()
+    {
+        var fake = Unique("main");
+        await f.ControlFakeAsync(fake, delayMs: 1000); // all 50 reserve before any settles
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake));
+
+        // Every request has the same size, so the same worst case.
+        static string Text(int i) => $"Load {i:D3}: Dallas to Chicago";
+        var worst = WorstTokens(Text(0), 50);
+        var (tenantId, app) = await f.CreateTenantAsync(BudgetUnit.Tokens, BudgetPeriod.Day, limit: worst * 10);
+
+        // temperature 1: no cache, no coalescing. 50 different requests at the same moment.
+        var responses = await Task.WhenAll(Enumerable.Range(0, 50).Select(i => ChatAsync(app, route, Text(i), temperature: 1)));
+
+        Assert.Equal(10, responses.Count(r => r.StatusCode == HttpStatusCode.OK));
+        Assert.Equal(40, responses.Count(r => r.StatusCode == HttpStatusCode.PaymentRequired));
+        Assert.Equal(10, await f.FakeCallsAsync(fake));
+    }
 }
