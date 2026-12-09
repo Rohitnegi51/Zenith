@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LlmGateway.Domain.Entities;
+using LlmGateway.Domain.Enums;
 
 namespace LlmGateway.Application.Chat;
 
@@ -46,4 +47,15 @@ public static class CacheKeyBuilder
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
+}
+
+public static class BudgetPeriods
+{
+    // First day of the period containing today; every request in the period lands on the same budget row.
+    public static DateOnly Start(BudgetPeriod period, DateOnly today) => period switch
+    {
+        BudgetPeriod.Day => today,
+        BudgetPeriod.Month => new DateOnly(today.Year, today.Month, 1),
+        _ => throw new ArgumentOutOfRangeException(nameof(period))
+    };
 }
