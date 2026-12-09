@@ -19,8 +19,8 @@ public static class DependencyInjection
 
         services.AddScoped<IGatewayDbContext>(sp => sp.GetRequiredService<GatewayDbContext>());
 
-        // One named HttpClient for every provider; a local model can be slow, so 60 s per call.
-        services.AddHttpClient(OpenAiCompatibleProviderClient.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(60));
+        // One named HttpClient for every provider; Polly sets the per-attempt timeout, so this one is off.
+        services.AddHttpClient(OpenAiCompatibleProviderClient.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
         services.AddSingleton<IProviderClient, OpenAiCompatibleProviderClient>();
 
         return services;
