@@ -53,20 +53,28 @@ public sealed class ChatGateway
         var calls = new List<LlmCall>();
         var estimatedInput = TokenEstimator.Estimate(request);
         string? lastError = null;
+        var attemptNo = 0; // counts across all plans, so a second plan continues at 4, 5...
 
         foreach (var plan in route)
         {
-            // Step 6: provider call
+            // Step 6: provider call (retry and backoff happen inside)
             var result = await _provider.CallAsync(plan, request.ForModel(plan.Model), ct);
 
-            // Step 8: ledger row for this call
-            var attempt = result.Attempts[^1];
-            var row = NewCall(requestId, tenant, request.Model, result.Success ? CallOutcome.Ok : CallOutcome.Failed, attempt.HttpStatus);
-            row.ProviderPlanId = plan.Id;
-            row.AttemptNo = 1;
-            row.LatencyMs = attempt.LatencyMs;
-            row.Error = attempt.Error;
-            calls.Add(row);
+            // Step 8: one ledger row per attempt; every attempt may have been billed.
+            var planRows = new List<LlmCall>();
+            for (var i = 0; i < result.Attempts.Count; i++)
+            {
+                var attempt = result.Attempts[i];
+                var isLast = i == result.Attempts.Count - 1;
+                var outcome = !isLast ? CallOutcome.Retry : result.Success ? CallOutcome.Ok : CallOutcome.Failed;
+                var row = NewCall(requestId, tenant, request.Model, outcome, attempt.HttpStatus);
+                row.ProviderPlanId = plan.Id;
+                row.AttemptNo = ++attemptNo;
+                row.LatencyMs = attempt.LatencyMs;
+                row.Error = attempt.Error;
+                planRows.Add(row);
+            }
+            calls.AddRange(planRows);
 
             if (result.Success)
             {
@@ -75,9 +83,11 @@ public sealed class ChatGateway
                 var output = result.OutputTokens;
                 var cost = CostCalculator.PerToken(input, output, plan);
 
-                row.InputTokens = input;
-                row.OutputTokens = output;
-                row.MarginalCost = cost;
+                // Only the successful (last) attempt has token counts and a cost.
+                var final = planRows[^1];
+                final.InputTokens = input;
+                final.OutputTokens = output;
+                final.MarginalCost = cost;
                 await SaveCallsAsync(calls);
 
                 return GatewayResult.Success(result.ResponseJson!, CallOutcome.Ok, plan.Name, input, output, cost);
