@@ -1,6 +1,7 @@
 using LlmGateway.Application.Admin;
 using LlmGateway.Application.Chat;
 using LlmGateway.Application.Coalescing;
+using LlmGateway.Application.Routing;
 using LlmGateway.Application.Tenants;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,8 +15,9 @@ public static class DependencyInjection
         services.Configure<GatewayOptions>(configuration.GetSection(GatewayOptions.SectionName));
         services.AddSingleton(TimeProvider.System);
 
-        // Singleton: one in-flight list shared by every request; scoped would give each request an empty one.
+        // Singletons: in-memory state shared by every request; scoped would give each request an empty one.
         services.AddSingleton<RequestCoalescer>();
+        services.AddSingleton<PlanRateLimiters>();
 
         // Scoped because they use the DbContext, which is scoped too.
         services.AddScoped<ChatGateway>();
