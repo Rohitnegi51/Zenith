@@ -1,0 +1,59 @@
+using LlmGateway.Application;
+using LlmGateway.Application.Chat;
+using LlmGateway.Application.Tenants;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+
+namespace LlmGateway.Api.Controllers;
+
+// The endpoint apps call; auth is "Authorization: Bearer <api key>", like OpenAI.
+[ApiController]
+[Route("v1")]
+public sealed class ChatController : ControllerBase
+{
+    private readonly TenantAuthenticator _authenticator;
+    private readonly ChatGateway _gateway;
+    private readonly GatewayOptions _options;
+
+    public ChatController(TenantAuthenticator authenticator, ChatGateway gateway, IOptions<GatewayOptions> options)
+    {
+        _authenticator = authenticator;
+        _gateway = gateway;
+        _options = options.Value;
+    }
+
+    [HttpPost("chat/completions")]
+    public async Task<IActionResult> ChatCompletions([FromBody] ChatRequest request, CancellationToken ct)
+    {
+        // Step 1: who is calling?
+        var tenant = await _authenticator.FindByApiKeyAsync(ReadBearerToken(), ct);
+        if (tenant is null)
+        {
+            return Error(401, "Missing or unknown API key.", "invalid_api_key");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Model)) return Error(400, "'model' (the route name) is required.", "invalid_request");
+        if (request.Messages.Count == 0) return Error(400, "'messages' must not be empty.", "invalid_request");
+        if (request.MaxTokens is < 1 || request.MaxTokens > _options.MaxAllowedMaxTokens)
+            return Error(400, $"'max_tokens' must be between 1 and {_options.MaxAllowedMaxTokens}.", "invalid_request");
+
+        var result = await _gateway.HandleAsync(tenant, request, ct);
+
+        // Headers that show what the gateway did.
+        Response.Headers["X-Gateway-Outcome"] = result.Outcome.ToString();
+        if (result.PlanName is not null) Response.Headers["X-Gateway-Plan"] = result.PlanName;
+        if (result.RetryAfterSeconds is int seconds) Response.Headers.RetryAfter = seconds.ToString();
+
+        // ContentResult because the body is already JSON text.
+        return new ContentResult { StatusCode = result.StatusCode, Content = result.Body, ContentType = "application/json" };
+    }
+
+    private string? ReadBearerToken()
+    {
+        var header = Request.Headers.Authorization.ToString();
+        return header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? header["Bearer ".Length..].Trim() : null;
+    }
+
+    private static ContentResult Error(int status, string message, string type)
+        => new() { StatusCode = status, Content = GatewayResult.ErrorJson(message, type), ContentType = "application/json" };
+}
