@@ -27,4 +27,21 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal(20, row.OutputTokens); // the fake always answers with 20 output tokens here
         Assert.Equal((row.InputTokens * 3m + row.OutputTokens * 15m) / 1_000_000m, row.MarginalCost);
     }
+
+    [Fact]
+    public async Task Lesson02_RateLimited429_IsRetriedThenSucceeds()
+    {
+        var fake = Unique("main");
+        await f.ControlFakeAsync(fake, script: ["429", "429", "ok"]); // 429 with retry-after: 0, twice
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake));
+        var (tenantId, app) = await f.CreateTenantAsync();
+
+        var response = await ChatAsync(app, route, "hello");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(3, await f.FakeCallsAsync(fake));
+        var outcomes = (await f.LedgerAsync(tenantId)).Select(c => c.Outcome).ToArray();
+        Assert.Equal([CallOutcome.Retry, CallOutcome.Retry, CallOutcome.Ok], outcomes);
+    }
 }
