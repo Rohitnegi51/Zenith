@@ -3,7 +3,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LlmGateway.Infrastructure.Persistence;
 
-// FIRST TRY (has a race bug on purpose): read the row, check in C#, save.
+// Customer budgets with atomic SQL: the check and the change are ONE statement, so two requests
+// can't both spend the last ₹10. PostgreSQL locks the row; the second request waits, then re-checks.
 public sealed class BudgetStore : IBudgetStore
 {
     private readonly GatewayDbContext _db;
@@ -19,29 +20,27 @@ public sealed class BudgetStore : IBudgetStore
             ON CONFLICT (tenant_id, period_start) DO NOTHING
             """, ct);
 
-        // 1. Read
-        var budget = await _db.TenantBudgets
-            .FirstAsync(b => b.TenantId == tenantId && b.PeriodStart == periodStart, ct);
+        // Check and reserve in one statement: 1 row changed = reserved, 0 rows = doesn't fit.
+        var rows = await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE tenant_budget
+            SET    reserved = reserved + {amount}
+            WHERE  tenant_id = {tenantId}
+              AND  period_start = {periodStart}
+              AND  spent + reserved + {amount} <= {limit}
+            """, ct);
 
-        // 2. Check (in C#)
-        if (budget.Spent + budget.Reserved + amount > limit)
-        {
-            return false;
-        }
-
-        // 3. Write
-        budget.Reserved += amount;
-        await _db.SaveChangesAsync(ct);
-        return true;
+        return rows == 1;
     }
 
     public async Task SettleAsync(Guid tenantId, DateOnly periodStart, decimal reserved, decimal actual, CancellationToken ct)
     {
-        var budget = await _db.TenantBudgets
-            .FirstAsync(b => b.TenantId == tenantId && b.PeriodStart == periodStart, ct);
-
-        budget.Reserved -= reserved;
-        budget.Spent += actual;
-        await _db.SaveChangesAsync(ct);
+        // The arithmetic runs inside PostgreSQL on the current row, so two settles can't lose each other's change.
+        await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE tenant_budget
+            SET    reserved = reserved - {reserved},
+                   spent    = spent + {actual}
+            WHERE  tenant_id = {tenantId}
+              AND  period_start = {periodStart}
+            """, ct);
     }
 }
