@@ -3,10 +3,13 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using LlmGateway.Application;
 using LlmGateway.Application.Abstractions;
 using LlmGateway.Application.Chat;
 using LlmGateway.Domain.Entities;
 using Microsoft.Extensions.Configuration;
+using Polly;
+using Polly.Timeout;
 
 namespace LlmGateway.Infrastructure.Providers;
 
@@ -89,6 +92,44 @@ public sealed class OpenAiCompatibleProviderClient : IProviderClient
                 Error = $"HTTP {status}"
             };
         }
+    }
+
+    // Which failures are temporary and worth another try?
+    private static bool ShouldRetry(Outcome<HttpResponseMessage> outcome)
+    {
+        if (outcome.Exception is HttpRequestException or TimeoutRejectedException)
+        {
+            return true; // no connection, or the attempt timed out
+        }
+
+        if (outcome.Result is not { } response)
+        {
+            return false;
+        }
+
+        return (int)response.StatusCode switch
+        {
+            429 => response.Headers.RetryAfter is not null, // with retry-after = rate limit; without = spend cap, don't retry
+            529 => true,                                    // Anthropic: overloaded
+            500 or 502 or 503 or 504 => true,
+            _ => false
+        };
+    }
+
+    // Wait as long as the provider's retry-after says (capped); null = use the normal backoff.
+    private static TimeSpan? RetryAfter(Outcome<HttpResponseMessage> outcome, GatewayOptions options)
+    {
+        var retryAfter = outcome.Result?.Headers.RetryAfter;
+        TimeSpan? wait = retryAfter?.Delta
+            ?? (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
+
+        if (wait is null)
+        {
+            return null;
+        }
+
+        var max = TimeSpan.FromSeconds(options.MaxRetryAfterSeconds);
+        return wait < TimeSpan.Zero ? TimeSpan.Zero : wait > max ? max : wait;
     }
 
     // Reads usage.prompt_tokens and usage.completion_tokens; (0, 0) if missing or broken.
