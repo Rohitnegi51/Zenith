@@ -214,4 +214,25 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.True(await f.FakeCallsAsync(monthly) > 0);
         Assert.True(await f.FakeCallsAsync(payg) > 0);
     }
+
+    [Fact]
+    public async Task Lesson08_MonthlyAllowance_WithOverage_KeepsGoingAndCharges()
+    {
+        var monthly = Unique("monthly");
+        var plan = await f.CreatePlanAsync(monthly, BillingType.MonthlyAllowance, 3, 15, allowance: 100, overage: true, monthlyFee: 100);
+        var route = Unique("route");
+        await f.SetRouteAsync(route, plan);
+        var (tenantId, app) = await f.CreateTenantAsync();
+
+        // Allowance 100: the first two calls fit (cost 0), the rest are overage (charged the plan's prices).
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(HttpStatusCode.OK, (await ChatAsync(app, route, $"Overage {i:D3}", temperature: 1)).StatusCode);
+        }
+
+        var ok = (await f.LedgerAsync(tenantId)).Where(c => c.Outcome == CallOutcome.Ok).ToList();
+        Assert.Equal(5, ok.Count);
+        Assert.Contains(ok, c => !c.Overage && c.MarginalCost == 0m);
+        Assert.Contains(ok, c => c.Overage && c.MarginalCost > 0m);
+    }
 }
