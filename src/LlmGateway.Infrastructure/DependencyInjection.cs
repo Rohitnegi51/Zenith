@@ -18,6 +18,7 @@ public static class DependencyInjection
                 .UseSnakeCaseNamingConvention());
 
         services.AddScoped<IGatewayDbContext>(sp => sp.GetRequiredService<GatewayDbContext>());
+        services.AddScoped<IResponseCache, ResponseCache>(); // scoped: it uses the scoped DbContext
 
         // One named HttpClient for every provider; Polly sets the per-attempt timeout, so this one is off.
         services.AddHttpClient(OpenAiCompatibleProviderClient.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
