@@ -1,4 +1,5 @@
 using LlmGateway.Application.Abstractions;
+using LlmGateway.Application.Coalescing;
 using LlmGateway.Domain.Entities;
 using LlmGateway.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
@@ -13,6 +14,7 @@ public sealed class ChatGateway
     private readonly IGatewayDbContext _db;
     private readonly IResponseCache _cache;
     private readonly IProviderClient _provider;
+    private readonly RequestCoalescer _coalescer;
     private readonly GatewayOptions _options;
     private readonly TimeProvider _clock;
     private readonly ILogger<ChatGateway> _logger;
@@ -21,6 +23,7 @@ public sealed class ChatGateway
         IGatewayDbContext db,
         IResponseCache cache,
         IProviderClient provider,
+        RequestCoalescer coalescer,
         IOptions<GatewayOptions> options,
         TimeProvider clock,
         ILogger<ChatGateway> logger)
@@ -28,6 +31,7 @@ public sealed class ChatGateway
         _db = db;
         _cache = cache;
         _provider = provider;
+        _coalescer = coalescer;
         _options = options.Value;
         _clock = clock;
         _logger = logger;
@@ -67,7 +71,19 @@ public sealed class ChatGateway
             return GatewayResult.Success(hit.ResponseJson, CallOutcome.CacheHit, null, hit.InputTokens, hit.OutputTokens, 0m);
         }
 
-        return await ProcessAsync(tenant, request, route, requestId, cacheKey, ct);
+        // Step 3: coalescing; only the leader's lambda ever runs, the followers' are thrown away.
+        var (result, isLeader) = await _coalescer.RunAsync(
+            cacheKey,
+            () => ProcessSharedAsync(tenant, request, route, requestId, cacheKey));
+
+        if (isLeader)
+        {
+            return result;
+        }
+
+        // Follower: no provider call of its own; `with` copies the shared result, it doesn't change it.
+        var outcome = result.StatusCode == 200 ? CallOutcome.Coalesced : result.Outcome;
+        return result with { Outcome = outcome, MarginalCost = 0m };
     }
 
     // The leader's work when coalescing: others wait on it, so it ignores the leader's hang-up and has its own time limit.
