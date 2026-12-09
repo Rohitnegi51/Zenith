@@ -190,4 +190,28 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.All(ledger.Where(c => c.ProviderPlanId == paygPlan), c => Assert.True(c.SpilledOver));
         Assert.All(ledger.Where(c => c.ProviderPlanId == reservedPlan), c => Assert.Equal(0m, c.MarginalCost));
     }
+
+    [Fact]
+    public async Task Lesson08_MonthlyAllowance_StopsAtItsLimit()
+    {
+        var monthly = Unique("monthly");
+        var payg = Unique("payg");
+        var monthlyPlan = await f.CreatePlanAsync(monthly, BillingType.MonthlyAllowance, 3, 15, allowance: 500, monthlyFee: 100);
+        var route = Unique("route");
+        await f.SetRouteAsync(route, monthlyPlan, await f.CreatePlanAsync(payg));
+        var (_, app) = await f.CreateTenantAsync();
+
+        // Each call really uses about 30 tokens, so 30 calls (~900 tokens) must go past the 500 allowance.
+        for (var i = 0; i < 30; i++)
+        {
+            Assert.Equal(HttpStatusCode.OK, (await ChatAsync(app, route, $"Allowance {i:D3}", temperature: 1)).StatusCode);
+        }
+
+        var usage = await f.PlanUsageAsync(monthlyPlan);
+        Assert.NotNull(usage);
+        Assert.True(usage.TokensUsed <= 500, $"used {usage.TokensUsed} of 500"); // never past the allowance
+        Assert.Equal(0, usage.TokensReserved);                                  // every reservation was settled
+        Assert.True(await f.FakeCallsAsync(monthly) > 0);
+        Assert.True(await f.FakeCallsAsync(payg) > 0);
+    }
 }
