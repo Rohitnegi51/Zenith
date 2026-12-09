@@ -59,4 +59,24 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
         Assert.Equal(1, await f.FakeCallsAsync(fake)); // one attempt, no retries
     }
+
+    [Fact]
+    public async Task Lesson03_SameRequestTwice_SecondIsCacheHit_AndCacheIsPerTenant()
+    {
+        var fake = Unique("main");
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake));
+        var (_, appA) = await f.CreateTenantAsync();
+        var (_, appB) = await f.CreateTenantAsync();
+
+        var first = await ChatAsync(appA, route, "same question");
+        var second = await ChatAsync(appA, route, "same question");
+        var otherTenant = await ChatAsync(appB, route, "same question");
+
+        Assert.Equal("Ok", first.Headers.GetValues("X-Gateway-Outcome").Single());
+        Assert.Equal("CacheHit", second.Headers.GetValues("X-Gateway-Outcome").Single());
+        Assert.Equal(await first.Content.ReadAsStringAsync(), await second.Content.ReadAsStringAsync());
+        Assert.Equal("Ok", otherTenant.Headers.GetValues("X-Gateway-Outcome").Single()); // B never gets A's answer
+        Assert.Equal(2, await f.FakeCallsAsync(fake));
+    }
 }
