@@ -25,6 +25,7 @@ public sealed record PlanRequest(
     bool OverageAllowed = false,
     int? TokensPerMinute = null,
     string? ApiKeySetting = null,
+    ApiFormat ApiFormat = ApiFormat.OpenAi,
     bool Enabled = true);
 
 // Plan ids in priority order: the first one is tried first.
@@ -126,6 +127,7 @@ public sealed class AdminService
         Require(!string.IsNullOrWhiteSpace(r.Model), "Model is required.");
         Require(r.InputPricePer1M >= 0 && r.OutputPricePer1M >= 0 && r.MonthlyFee >= 0, "Prices can't be negative.");
         Require(r.TokensPerMinute is null or > 0, "TokensPerMinute must be positive, or null for no limit.");
+        Require(Enum.IsDefined(r.ApiFormat), "ApiFormat must be OpenAi or Anthropic.");
         if (r.BillingType == BillingType.MonthlyAllowance)
             Require(r.MonthlyTokenAllowance is > 0, "A monthly allowance plan needs MonthlyTokenAllowance.");
         if (r.BillingType == BillingType.ReservedCapacity)
@@ -145,6 +147,7 @@ public sealed class AdminService
         p.OverageAllowed = r.OverageAllowed;
         p.TokensPerMinute = r.TokensPerMinute;
         p.ApiKeySetting = r.ApiKeySetting;
+        p.ApiFormat = r.ApiFormat;
         p.Enabled = r.Enabled;
     }
 
