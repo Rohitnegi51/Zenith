@@ -259,4 +259,26 @@ public sealed class GatewayTests(GatewayFixture f)
     // Only the JSON fields the test reads; ReadFromJsonAsync ignores the rest.
     private sealed record ReportDto(int BudgetOverspends, List<TenantRowDto> Tenants);
     private sealed record TenantRowDto(Guid TenantId, int ProviderAnswers, int CacheHits, decimal SavedCost);
+
+    [Fact]
+    public async Task StreamRequest_IsRefusedBeforeAnyProviderCall()
+    {
+        var fake = Unique("main");
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake));
+        var (tenantId, app) = await f.CreateTenantAsync();
+
+        // Apps that ask for word-by-word streaming must get a clear error, not a paid call with an empty answer.
+        var response = await app.PostAsJsonAsync("/v1/chat/completions", new
+        {
+            model = route,
+            messages = new[] { new { role = "user", content = "stream me" } },
+            stream = true
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("streaming_not_supported", await response.Content.ReadAsStringAsync());
+        Assert.Equal(0, await f.FakeCallsAsync(fake)); // nothing was paid for
+        Assert.Empty(await f.LedgerAsync(tenantId));
+    }
 }
