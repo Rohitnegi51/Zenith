@@ -1,6 +1,7 @@
 using LlmGateway.Application.Admin;
 using LlmGateway.Application.Chat;
 using LlmGateway.Application.Coalescing;
+using LlmGateway.Application.Reports;
 using LlmGateway.Application.Routing;
 using LlmGateway.Application.Tenants;
 using Microsoft.Extensions.Configuration;
@@ -24,6 +25,7 @@ public static class DependencyInjection
         services.AddScoped<ChatGateway>();
         services.AddScoped<TenantAuthenticator>();
         services.AddScoped<AdminService>();
+        services.AddScoped<ReportService>();
 
         return services;
     }
