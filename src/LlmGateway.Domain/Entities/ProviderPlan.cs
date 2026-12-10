@@ -8,7 +8,7 @@ public sealed class ProviderPlan
     public Guid Id { get; set; }
     public string Name { get; set; } = string.Empty;
 
-    // OpenAI-format base URL, e.g. http://localhost:11434/v1 (the gateway adds /chat/completions).
+    // Base URL, e.g. http://localhost:11434/v1; ApiFormat decides what the gateway adds to it.
     public string BaseUrl { get; set; } = string.Empty;
 
     // Model name the provider expects, e.g. qwen2.5:1.5b.
@@ -16,6 +16,9 @@ public sealed class ProviderPlan
 
     // Name of the config setting holding the provider key; null when no key is needed.
     public string? ApiKeySetting { get; set; }
+
+    // Format the provider speaks; the gateway translates to and from it.
+    public ApiFormat ApiFormat { get; set; } = ApiFormat.OpenAi;
 
     public BillingType BillingType { get; set; } = BillingType.PerToken;
 

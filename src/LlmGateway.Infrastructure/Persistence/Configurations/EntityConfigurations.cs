@@ -46,6 +46,7 @@ public sealed class ProviderPlanConfiguration : IEntityTypeConfiguration<Provide
         b.Property(x => x.Model).HasMaxLength(200).IsRequired();
         b.Property(x => x.ApiKeySetting).HasMaxLength(200);
         b.Property(x => x.BillingType).HasConversion<string>().HasMaxLength(30);
+        b.Property(x => x.ApiFormat).HasConversion<string>().HasMaxLength(20);
         b.Property(x => x.InputPricePer1M).HasPrecision(18, 6);
         b.Property(x => x.OutputPricePer1M).HasPrecision(18, 6);
         b.Property(x => x.MonthlyFee).HasPrecision(18, 2);

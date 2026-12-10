@@ -33,3 +33,10 @@ public enum CallOutcome
     BudgetBlocked = 5, // customer had no budget left
     CapacityFull = 6   // every plan in the route was full
 }
+
+// Which request and answer format a plan's provider speaks. Apps always talk OpenAI format to the gateway.
+public enum ApiFormat
+{
+    OpenAi = 0,   // POST {BaseUrl}/chat/completions, key in "Authorization: Bearer"
+    Anthropic = 1 // POST {BaseUrl}/messages, key in "x-api-key"
+}
