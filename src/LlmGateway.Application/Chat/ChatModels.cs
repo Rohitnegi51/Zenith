@@ -18,6 +18,10 @@ public sealed class ChatRequest
     [JsonPropertyName("max_tokens")]
     public int? MaxTokens { get; set; }
 
+    // Word-by-word streaming isn't supported; read only so the controller can refuse it (never sent on).
+    [JsonPropertyName("stream")]
+    public bool? Stream { get; set; }
+
     // Same request with the plan's real model name.
     public ChatRequest ForModel(string model) => new()
     {

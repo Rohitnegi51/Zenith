@@ -39,6 +39,9 @@ public sealed class ChatController : ControllerBase
         if (request.Messages.Count == 0) return Error(400, "'messages' must not be empty.", "invalid_request");
         if (request.MaxTokens is < 1 || request.MaxTokens > _options.MaxAllowedMaxTokens)
             return Error(400, $"'max_tokens' must be between 1 and {_options.MaxAllowedMaxTokens}.", "invalid_request");
+        // Without this, the app's library waits for word-by-word chunks, gets none, and the call was still paid for.
+        if (request.Stream == true)
+            return Error(400, "Streaming is not supported; send \"stream\": false or leave it out.", "streaming_not_supported");
 
         var result = await _gateway.HandleAsync(tenant, request, ct);
 
