@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using LlmGateway.Application;
 using LlmGateway.Application.Admin;
+using LlmGateway.Application.Reports;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Options;
@@ -33,10 +34,12 @@ public sealed class AdminKeyAttribute : Attribute, IAuthorizationFilter
 public sealed class AdminController : ControllerBase
 {
     private readonly AdminService _admin;
+    private readonly ReportService _reports;
 
-    public AdminController(AdminService admin)
+    public AdminController(AdminService admin, ReportService reports)
     {
         _admin = admin;
+        _reports = reports;
     }
 
     [HttpPost("tenants")]
@@ -64,4 +67,9 @@ public sealed class AdminController : ControllerBase
         await _admin.SetRouteAsync(name, request, ct);
         return NoContent();
     }
+
+    // The month's numbers. month = any day in that month, e.g. 2026-12-01. Default: this month.
+    [HttpGet("report")]
+    public async Task<IActionResult> Report([FromQuery] DateOnly? month, CancellationToken ct)
+        => Ok(await _reports.GetReportAsync(month ?? DateOnly.FromDateTime(DateTime.UtcNow), ct));
 }
