@@ -15,6 +15,7 @@ using System.Text.Json.Nodes;
 //   429-spend-cap  429 with NO retry-after    (spend cap: don't retry)
 //   529            529 overloaded             (retry)
 //   500            500 server error           (retry)
+//   unreadable     200 whose body is not an answer
 // The script runs first, one step per call; after it, every call uses "mode".
 
 var builder = WebApplication.CreateBuilder(args);
@@ -74,6 +75,8 @@ async Task<IResult> HandleAsync(string name, HttpContext http, JsonObject body, 
             return Results.Json(Fail("overloaded_error", "Overloaded."), statusCode: 529);
         case "500":
             return Results.Json(Fail("api_error", "Internal server error."), statusCode: 500);
+        case "unreadable":
+            return Results.Json(new { unexpected = "not an answer" });
         default:
             return Results.Json(anthropic ? AnthropicAnswer(body, callNo) : Answer(body, callNo));
     }

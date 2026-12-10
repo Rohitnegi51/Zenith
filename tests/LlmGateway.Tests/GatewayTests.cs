@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using LlmGateway.Domain.Enums;
 using static LlmGateway.Tests.GatewayFixture;
 
@@ -281,4 +282,85 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Equal(0, await f.FakeCallsAsync(fake)); // nothing was paid for
         Assert.Empty(await f.LedgerAsync(tenantId));
     }
+
+    [Fact]
+    public async Task AnthropicPlan_AnswersInOpenAiFormat_AndCountsCachedTokens()
+    {
+        // The same request through an OpenAI-format plan and an Anthropic-format plan.
+        var openAiRoute = Unique("route");
+        await f.SetRouteAsync(openAiRoute, await f.CreatePlanAsync(Unique("openai")));
+        var anthropicRoute = Unique("route");
+        await f.SetRouteAsync(anthropicRoute, await f.CreatePlanAsync(Unique("claude"), format: ApiFormat.Anthropic));
+        var (openAiTenant, openAiApp) = await f.CreateTenantAsync();
+        var (anthropicTenant, anthropicApp) = await f.CreateTenantAsync();
+
+        await PostWithSystemMessageAsync(openAiApp, openAiRoute);
+        var response = await PostWithSystemMessageAsync(anthropicApp, anthropicRoute);
+
+        // 200 = the strict fake got x-api-key, anthropic-version and max_tokens, and no temperature.
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var answer = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var choice = answer.GetProperty("choices")[0];
+        Assert.Equal("Fake answer #1 to: Dallas to Chicago, 10,000 lbs", choice.GetProperty("message").GetProperty("content").GetString());
+        Assert.Equal("stop", choice.GetProperty("finish_reason").GetString());
+
+        // Same tokens and cost as the OpenAI plan: the system text was sent, and the cached half was added back.
+        var openAiRow = Assert.Single(await f.LedgerAsync(openAiTenant));
+        var anthropicRow = Assert.Single(await f.LedgerAsync(anthropicTenant));
+        Assert.Equal(openAiRow.InputTokens, anthropicRow.InputTokens);
+        Assert.Equal(anthropicRow.InputTokens, answer.GetProperty("usage").GetProperty("prompt_tokens").GetInt32());
+        Assert.Equal(20, anthropicRow.OutputTokens);
+        Assert.Equal(openAiRow.MarginalCost, anthropicRow.MarginalCost);
+    }
+
+    [Fact]
+    public async Task AnthropicPlanDown_FallsBackToOpenAiPlan()
+    {
+        var claude = Unique("claude");
+        await f.ControlFakeAsync(claude, mode: "529"); // Anthropic's "overloaded", on every attempt
+        var backup = Unique("openai");
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(claude, format: ApiFormat.Anthropic), await f.CreatePlanAsync(backup));
+        var (_, app) = await f.CreateTenantAsync();
+
+        var response = await ChatAsync(app, route, "Dallas to Chicago, 10,000 lbs");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(backup, response.Headers.GetValues("X-Gateway-Plan").Single());
+        Assert.Equal(3, await f.FakeCallsAsync(claude)); // first try + 2 retries, then the next plan
+    }
+
+    [Fact]
+    public async Task AnthropicPlan_UnreadableAnswer_FallsBackAndIsNotCharged()
+    {
+        var claude = Unique("claude");
+        await f.ControlFakeAsync(claude, mode: "unreadable"); // 200, but not an answer
+        var backup = Unique("openai");
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(claude, format: ApiFormat.Anthropic), await f.CreatePlanAsync(backup));
+        var (tenantId, app) = await f.CreateTenantAsync();
+
+        var response = await ChatAsync(app, route, "Dallas to Chicago, 10,000 lbs");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(backup, response.Headers.GetValues("X-Gateway-Plan").Single());
+        var rows = await f.LedgerAsync(tenantId);
+        Assert.Single(rows, r => r.Outcome == CallOutcome.Ok); // only the backup's answer is paid for
+        Assert.Contains(rows, r => r.Outcome == CallOutcome.Failed && r.MarginalCost == 0m);
+    }
+
+    // A system message plus a user message, like a real extraction app sends.
+    private static Task<HttpResponseMessage> PostWithSystemMessageAsync(HttpClient app, string route)
+        => app.PostAsJsonAsync("/v1/chat/completions", new
+        {
+            model = route,
+            messages = new[]
+            {
+                new { role = "system", content = "Extract pickup city, delivery city and weight. Answer with JSON only." },
+                new { role = "user", content = "Dallas to Chicago, 10,000 lbs" }
+            },
+            temperature = 0,
+            max_tokens = 50
+        });
+
 }

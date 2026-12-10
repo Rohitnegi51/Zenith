@@ -18,6 +18,9 @@ public sealed class GatewayFixture : IAsyncLifetime
 {
     public const string AdminKey = "test-admin-key";
 
+    // Config setting holding the key for Anthropic-format fake plans; the strict fake needs some key.
+    public const string FakeAnthropicKeySetting = "Providers:FakeAnthropicKey";
+
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder().WithImage("postgres:16").Build();
 
     public WebApplicationFactory<FakeProviderMarker> Fake { get; private set; } = null!;
@@ -43,6 +46,7 @@ public sealed class GatewayFixture : IAsyncLifetime
             b.UseSetting("Gateway:AttemptTimeoutSeconds", "10");
             b.UseSetting("Gateway:BreakerFailureThreshold", "3");
             b.UseSetting("Gateway:BreakerOpenSeconds", "60");
+            b.UseSetting(FakeAnthropicKeySetting, "fake-anthropic-key");
 
             // Send the gateway's provider calls to the in-memory fake provider.
             b.ConfigureTestServices(services =>
@@ -81,7 +85,8 @@ public sealed class GatewayFixture : IAsyncLifetime
     // A plan pointing at fake provider "fakeName"; prices are per 1M tokens.
     public async Task<Guid> CreatePlanAsync(
         string fakeName, BillingType billing = BillingType.PerToken, decimal inputPrice = 3m, decimal outputPrice = 15m,
-        long? allowance = null, bool overage = false, int? tokensPerMinute = null, decimal monthlyFee = 0m)
+        long? allowance = null, bool overage = false, int? tokensPerMinute = null, decimal monthlyFee = 0m,
+        ApiFormat format = ApiFormat.OpenAi)
     {
         var response = await Admin.PostAsJsonAsync("/admin/plans", new
         {
@@ -94,7 +99,9 @@ public sealed class GatewayFixture : IAsyncLifetime
             monthlyFee,
             monthlyTokenAllowance = allowance,
             overageAllowed = overage,
-            tokensPerMinute
+            tokensPerMinute,
+            apiFormat = format,
+            apiKeySetting = format == ApiFormat.Anthropic ? FakeAnthropicKeySetting : null
         });
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<IdOnly>())!.Id;
