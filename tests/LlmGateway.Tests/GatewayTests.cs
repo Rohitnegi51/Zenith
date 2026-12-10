@@ -235,4 +235,28 @@ public sealed class GatewayTests(GatewayFixture f)
         Assert.Contains(ok, c => !c.Overage && c.MarginalCost == 0m);
         Assert.Contains(ok, c => c.Overage && c.MarginalCost > 0m);
     }
+
+    [Fact]
+    public async Task Lesson09_Report_ShowsSavingsAndNoOverspends()
+    {
+        var fake = Unique("main");
+        var route = Unique("route");
+        await f.SetRouteAsync(route, await f.CreatePlanAsync(fake));
+        var (tenantId, app) = await f.CreateTenantAsync();
+        await ChatAsync(app, route, "report question");
+        await ChatAsync(app, route, "report question"); // cache hit
+
+        var report = await f.Admin.GetFromJsonAsync<ReportDto>("/admin/report");
+
+        Assert.NotNull(report);
+        Assert.Equal(0, report.BudgetOverspends); // across every tenant the earlier tests created too
+        var mine = Assert.Single(report.Tenants, t => t.TenantId == tenantId);
+        Assert.Equal(1, mine.ProviderAnswers);
+        Assert.Equal(1, mine.CacheHits);
+        Assert.True(mine.SavedCost > 0);
+    }
+
+    // Only the JSON fields the test reads; ReadFromJsonAsync ignores the rest.
+    private sealed record ReportDto(int BudgetOverspends, List<TenantRowDto> Tenants);
+    private sealed record TenantRowDto(Guid TenantId, int ProviderAnswers, int CacheHits, decimal SavedCost);
 }
