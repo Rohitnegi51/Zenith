@@ -1,12 +1,10 @@
 using System.Diagnostics;
-using System.Net.Http.Headers;
 using System.Text;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using LlmGateway.Application;
 using LlmGateway.Application.Abstractions;
 using LlmGateway.Application.Chat;
 using LlmGateway.Domain.Entities;
+using LlmGateway.Domain.Enums;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using Polly;
@@ -15,22 +13,20 @@ using Polly.Timeout;
 
 namespace LlmGateway.Infrastructure.Providers;
 
-// Calls any provider that speaks the OpenAI chat format, with retry and a per-attempt timeout (Polly).
-public sealed class OpenAiCompatibleProviderClient : IProviderClient
+// Calls a plan's provider in the plan's API format, with retry and a per-attempt timeout (Polly).
+public sealed class ProviderClient : IProviderClient
 {
     public const string HttpClientName = "llm";
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull // don't send "temperature": null
-    };
+    // Formats keep no state, so one of each serves every call.
+    private static readonly IProviderFormat OpenAi = new OpenAiFormat();
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _configuration;
     private readonly GatewayOptions _options;
     private readonly ResiliencePipeline<HttpResponseMessage> _pipeline;
 
-    public OpenAiCompatibleProviderClient(
+    public ProviderClient(
         IHttpClientFactory httpClientFactory,
         IConfiguration configuration,
         IOptions<GatewayOptions> options)
@@ -45,8 +41,9 @@ public sealed class OpenAiCompatibleProviderClient : IProviderClient
     {
         var attempts = new List<ProviderAttempt>();
         var http = _httpClientFactory.CreateClient(HttpClientName);
-        var url = plan.BaseUrl.TrimEnd('/') + "/chat/completions";
-        var body = JsonSerializer.Serialize(request, JsonOptions);
+        var format = FormatFor(plan.ApiFormat);
+        var url = plan.BaseUrl.TrimEnd('/') + format.Path;
+        var body = format.BuildBody(request);
         var apiKey = plan.ApiKeySetting is null ? null : _configuration[plan.ApiKeySetting];
 
         HttpResponseMessage response;
@@ -60,10 +57,7 @@ public sealed class OpenAiCompatibleProviderClient : IProviderClient
                 {
                     Content = new StringContent(body, Encoding.UTF8, "application/json")
                 };
-                if (!string.IsNullOrEmpty(apiKey))
-                {
-                    message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-                }
+                format.AddHeaders(message, apiKey);
 
                 var stopwatch = Stopwatch.StartNew();
                 try
@@ -94,10 +88,10 @@ public sealed class OpenAiCompatibleProviderClient : IProviderClient
 
             if (response.IsSuccessStatusCode)
             {
-                var (input, output) = ReadUsage(json);
+                var (answer, input, output) = format.ReadAnswer(json);
                 return new ProviderCallResult
                 {
-                    Attempts = attempts, Success = true, ResponseJson = json, FinalStatus = status,
+                    Attempts = attempts, Success = true, ResponseJson = answer, FinalStatus = status,
                     InputTokens = input, OutputTokens = output
                 };
             }
@@ -113,6 +107,12 @@ public sealed class OpenAiCompatibleProviderClient : IProviderClient
             };
         }
     }
+
+    private static IProviderFormat FormatFor(ApiFormat apiFormat) => apiFormat switch
+    {
+        ApiFormat.OpenAi => OpenAi,
+        _ => throw new NotSupportedException($"API format {apiFormat} isn't supported yet.")
+    };
 
     // Retry is the outer strategy and timeout the inner one, so each attempt gets its own time limit.
     private static ResiliencePipeline<HttpResponseMessage> BuildPipeline(GatewayOptions options)
@@ -165,26 +165,5 @@ public sealed class OpenAiCompatibleProviderClient : IProviderClient
 
         var max = TimeSpan.FromSeconds(options.MaxRetryAfterSeconds);
         return wait < TimeSpan.Zero ? TimeSpan.Zero : wait > max ? max : wait;
-    }
-
-    // Reads usage.prompt_tokens and usage.completion_tokens; (0, 0) if missing or broken.
-    private static (int Input, int Output) ReadUsage(string json)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("usage", out var usage))
-            {
-                return (0, 0);
-            }
-
-            var input = usage.TryGetProperty("prompt_tokens", out var p) && p.TryGetInt32(out var pi) ? pi : 0;
-            var output = usage.TryGetProperty("completion_tokens", out var c) && c.TryGetInt32(out var ci) ? ci : 0;
-            return (input, output);
-        }
-        catch (JsonException)
-        {
-            return (0, 0);
-        }
     }
 }

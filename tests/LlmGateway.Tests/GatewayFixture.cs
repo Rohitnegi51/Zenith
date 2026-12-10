@@ -46,7 +46,7 @@ public sealed class GatewayFixture : IAsyncLifetime
 
             // Send the gateway's provider calls to the in-memory fake provider.
             b.ConfigureTestServices(services =>
-                services.AddHttpClient(OpenAiCompatibleProviderClient.HttpClientName)
+                services.AddHttpClient(ProviderClient.HttpClientName)
                     .ConfigurePrimaryHttpMessageHandler(() => Fake.Server.CreateHandler()));
         });
 

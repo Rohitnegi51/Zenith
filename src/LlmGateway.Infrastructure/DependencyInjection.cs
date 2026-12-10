@@ -23,8 +23,8 @@ public static class DependencyInjection
         services.AddScoped<IPlanUsageStore, PlanUsageStore>();
 
         // One named HttpClient for every provider; Polly sets the per-attempt timeout, so this one is off.
-        services.AddHttpClient(OpenAiCompatibleProviderClient.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
-        services.AddSingleton<IProviderClient, OpenAiCompatibleProviderClient>();
+        services.AddHttpClient(ProviderClient.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
+        services.AddSingleton<IProviderClient, ProviderClient>();
 
         return services;
     }
