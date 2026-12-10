@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using LlmGateway.Application;
 using LlmGateway.Application.Abstractions;
 using LlmGateway.Application.Chat;
@@ -20,6 +21,7 @@ public sealed class ProviderClient : IProviderClient
 
     // Formats keep no state, so one of each serves every call.
     private static readonly IProviderFormat OpenAi = new OpenAiFormat();
+    private static readonly IProviderFormat Anthropic = new AnthropicFormat();
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _configuration;
@@ -88,12 +90,20 @@ public sealed class ProviderClient : IProviderClient
 
             if (response.IsSuccessStatusCode)
             {
-                var (answer, input, output) = format.ReadAnswer(json);
-                return new ProviderCallResult
+                try
                 {
-                    Attempts = attempts, Success = true, ResponseJson = answer, FinalStatus = status,
-                    InputTokens = input, OutputTokens = output
-                };
+                    var (answer, input, output) = format.ReadAnswer(json);
+                    return new ProviderCallResult
+                    {
+                        Attempts = attempts, Success = true, ResponseJson = answer, FinalStatus = status,
+                        InputTokens = input, OutputTokens = output
+                    };
+                }
+                catch (JsonException ex)
+                {
+                    // A 200 the gateway can't translate is no use to the app: count it as this plan failing.
+                    return new ProviderCallResult { Attempts = attempts, Success = false, FinalStatus = status, Error = $"Unreadable answer: {ex.Message}" };
+                }
             }
 
             var isCallerError = status is >= 400 and < 500 && status != 429;
@@ -111,6 +121,7 @@ public sealed class ProviderClient : IProviderClient
     private static IProviderFormat FormatFor(ApiFormat apiFormat) => apiFormat switch
     {
         ApiFormat.OpenAi => OpenAi,
+        ApiFormat.Anthropic => Anthropic,
         _ => throw new NotSupportedException($"API format {apiFormat} isn't supported yet.")
     };
 
