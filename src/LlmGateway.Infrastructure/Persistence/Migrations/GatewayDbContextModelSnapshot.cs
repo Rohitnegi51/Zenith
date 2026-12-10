@@ -190,6 +190,12 @@ namespace LlmGateway.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<string>("ApiFormat")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("api_format");
+
                     b.Property<string>("ApiKeySetting")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
