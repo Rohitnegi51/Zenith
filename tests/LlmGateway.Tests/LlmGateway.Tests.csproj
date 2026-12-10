@@ -28,7 +28,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LlmGateway.Api\LlmGateway.Api.csproj" />
-    <ProjectReference Include="..\..\src\LlmGateway.FakeProvider\LlmGateway.FakeProvider.csproj" />
+    <ProjectReference Include="..\..\tools\LlmGateway.FakeProvider\LlmGateway.FakeProvider.csproj" />
   </ItemGroup>
 
 </Project>

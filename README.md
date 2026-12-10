@@ -16,9 +16,9 @@ These come from the fake provider in this repo and example shadow prices (₹300
 
 ```powershell
 docker compose up -d
-dotnet run --project src/LlmGateway.FakeProvider
+dotnet run --project tools/LlmGateway.FakeProvider
 dotnet run --project src/LlmGateway.Api
-dotnet run --project src/LlmGateway.LoadTest -- http://localhost:5080 <api-key> extract 1000 300 20
+dotnet run --project tools/LlmGateway.LoadTest -- http://localhost:5080 <api-key> extract 1000 300 20
 ```
 
 Tests: `dotnet test` (needs Docker for Testcontainers).
